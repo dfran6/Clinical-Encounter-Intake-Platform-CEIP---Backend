@@ -7,7 +7,7 @@ class Settings(BaseSettings):
     REDIS_URL: str = "redis://localhost:6379"
     SUPERADMIN_EMAIL: str
     SUPERADMIN_PASSWORD: str
-    
+    DEMO_PASSWORD:str
     
     model_config = SettingsConfigDict(
     env_file=".env",

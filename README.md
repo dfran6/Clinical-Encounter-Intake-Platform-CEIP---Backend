@@ -16,13 +16,13 @@ CEIP is a learning and demonstration project. It does not claim to represent a h
 
 ## Current solution
 
-CEIP provides a tenant-aware API and browser demo for clinic staff. Authenticated users operate within their clinic; clinic context comes from the authenticated account, and service queries filter records by that tenant. Role checks separate platform administration, clinic administration, clinical work, and audit review. Patient-data operations write audit entries with the associated database transaction.
+CEIP provides a tenant-aware API and browser demo for clinic staff. Clinic users operate within their own tenant, and service queries filter their records by that tenant. Super Admin can view global audit history and cross-tenant aggregate analytics, without patient-level access. Role checks separate platform administration, clinic administration, clinical work, and audit review. Patient-data operations write audit entries with the associated database transaction.
 
-For notes, the current baseline uses spaCy phrase matching over an editable vocabulary, regular expressions for selected medication details and labeled vital signs, and heuristic negation cues. It stores raw text beside the extracted JSON structure. Synthea CSVs can optionally populate synthetic patients and encounters; the loader creates clearly labeled summary notes from structured events so they can exercise this pipeline. These summaries are generated from source data and are not clinician-authored notes.
+For notes, the current baseline uses spaCy phrase matching over an editable vocabulary, regular expressions for selected medication details and labeled vital signs, and heuristic negation cues. It stores raw text beside the extracted JSON structure. The live demo uses a small hand-written synthetic dataset loaded through the API. The Synthea CSV loader is a separate local-use tool: it creates clearly labeled summary notes from structured events, not clinician-authored notes.
 
 ## Research direction
 
-The next research step is to measure the baseline before adding more complex methods. A useful evaluation would use held-out, labeled synthetic examples, report precision and recall for each extracted field, and review errors involving wording variation, negation, ambiguity, and note format. Synthea-generated summaries are useful for repeatable pipeline checks, but they do not establish performance on real-world clinical prose.
+The next research step is to measure the baseline before adding more complex methods. A useful evaluation would use held-out, labeled synthetic examples, report precision and recall for each extracted field, and review errors involving wording variation, negation, ambiguity, and note format. Locally generated Synthea summaries are useful for repeatable pipeline checks, but they do not establish performance on real-world clinical prose.
 
 A later experiment could retrieve candidate terminology concepts for phrases missing from the active vocabulary. That approach should be compared with the current matcher on the same evaluation set, measuring whether coverage improves without increasing incorrect suggestions. Candidate concepts should include source and provenance, and any retrieved result should remain subject to human review. This is a proposed research extension, not a feature currently implemented in CEIP.
 
@@ -31,12 +31,12 @@ Use synthetic data only. The included extraction vocabulary and rules are a port
 ## What the service does
 
 1. A user signs in and receives an access token and refresh token.
-2. Every clinic user belongs to one tenant (clinic). Patient, encounter, note, and analytics queries take the tenant from the authenticated user; clients cannot choose a tenant filter. IDs belonging to another clinic return 404.
+2. Every clinic user belongs to one tenant (clinic). Their patient, encounter, note, audit, and analytics queries use the authenticated tenant; clients cannot choose a tenant filter. IDs belonging to another clinic return 404. Super Admin is the explicit exception for global audit history and aggregate analytics only.
 3. Clinicians and records admins create patients, encounters, and raw clinical notes. Reads and writes to patient data are audit logged.
 4. A user can request extraction. The service matches terms in the editable vocabulary, uses regular expressions for medication dose/frequency and labeled vitals, checks common negation cues, and saves the result in the note's JSONB field.
-5. Analytics summarize the authenticated clinic's data. Super Admin has no implicit clinic context and cannot use clinic-scoped data endpoints without a tenant account.
+5. Analytics summarize the authenticated clinic's data for clinic users. Super Admin can view cross-tenant aggregate analytics and global audit history, but does not get patient-level access.
 
-Synthea data is optional demo content. The seed script imports synthetic patients and encounters, then formats linked conditions, medications, and observations into generated summary notes. Those summaries are run through the same extractor; they are not original free-text notes.
+The live demo is populated with a small hand-written synthetic dataset through the API. Synthea is not used as the live demo data source. For local development, the Synthea seed script can import synthetic patients and encounters, format linked conditions, medications, and observations into generated summary notes, and run those notes through the same extractor.
 
 ## Architecture and data flow
 
@@ -55,7 +55,7 @@ flowchart LR
     Loader --> Services
 ```
 
-An authenticated request passes through token validation and role checks before reaching a module service. Services apply tenant ownership filters, perform the operation, and write audit events in the same database transaction. When extraction is requested, the service processes the note text and stores its structured result as JSONB. Redis tracks revoked token IDs and logged-out sessions. The optional Synthea loader imports synthetic source records into the same tenant-scoped data model.
+An authenticated request passes through token validation and role checks before reaching a module service. Services apply tenant ownership filters, perform the operation, and write audit events in the same database transaction. When extraction is requested, the service processes the note text and stores its structured result as JSONB. Redis tracks revoked token IDs and logged-out sessions. The local-use Synthea loader imports synthetic source records into the same tenant-scoped data model; it does not populate the live demo.
 
 ## Design and implementation decisions
 
@@ -65,11 +65,11 @@ These choices keep the project focused on the core clinical data pipeline while 
 |---|---|
 | Derive the clinic from the authenticated user | A request cannot choose another clinic's tenant ID. This makes tenant ownership part of authorization rather than a caller-controlled filter. |
 | Put tenant predicates in data queries and return 404 for another clinic's IDs | This prevents cross-tenant records from being returned and avoids revealing whether a foreign record exists. |
-| Give Super Admin no implicit clinic | Super Admin can create and administer clinics, but must not silently inherit access to any clinic's patient records or analytics. Its global audit access is explicit. |
+| Give Super Admin no implicit clinic | Super Admin can create and administer clinics, view global audit history, and view cross-tenant aggregate analytics. It does not gain patient-level access to clinic records. |
 | Record audit events with the data operation | The audit row and patient-data change commit or roll back together, so the audit trail does not claim a change that failed to persist. |
 | Store extracted fields in JSONB on the clinical note | The current extraction result is small and evolving. JSONB keeps raw text and its derived structure together without a migration for every field change. The trade-off is that reporting needs explicit JSON queries and validation. |
 | Start with spaCy `PhraseMatcher` and regular expressions | A small vocabulary plus deterministic patterns is easy to explain, run locally, and test. It demonstrates a pipeline without introducing a model download or opaque clinical NLP dependency. It will miss vocabulary and context it was not designed to handle. |
-| Keep Synthea import separate from live note submission | Synthea CSVs are synthetic structured patient/event records, not clinician free-text notes. The loader preserves patient/encounter links, then creates clearly labeled demo summaries so imported encounters can exercise the same note extractor. |
+| Keep local Synthea imports separate from the live demo dataset | Synthea CSVs are synthetic structured patient/event records, not clinician free-text notes. The local loader preserves patient/encounter links, then creates clearly labeled summaries so imported encounters can exercise the same extractor. The hosted demo instead uses a small hand-written synthetic set loaded through the API. |
 | Review Synthea vocabulary candidates before activation | Candidate terms can come from different source code systems and may not match the active vocabulary. The helper produces a review file; it never silently changes extraction behavior. |
 | Use SNOMED CT identifiers for diagnosis mappings | The vocabulary and output use a consistent clinical terminology identifier system. Each candidate still needs its source system and mapping checked before use. Medication names currently have no returned code. |
 | Run extraction synchronously for now | The current portfolio demo has no need for a distributed job queue. Inline work keeps deployment and debugging simple; FastAPI background tasks or a durable worker can be considered if extraction becomes slow or needs retries across process restarts. |
@@ -80,7 +80,7 @@ These choices keep the project focused on the core clinical data pipeline while 
 
 | Role | Typical access |
 |---|---|
-| `super_admin` | Creates tenants and records admins; can view global audit logs. Has no tenant and cannot access clinic data endpoints. |
+| `super_admin` | Creates tenants and records admins; can view global audit logs and cross-tenant aggregate analytics. Has no tenant and cannot access patient-level clinic records. |
 | `records_admin` | Manages clinic staff and patient records; creates patients, encounters, and notes; views clinic data, analytics, and audit logs. |
 | `clinician` | Creates and reads patient records, encounters, and notes; runs extraction; views clinic analytics. |
 | `auditor` | Reads patient, encounter, note, and analytics data; views audit logs. Cannot create or edit clinical records. |
@@ -162,7 +162,7 @@ The API is at `http://127.0.0.1:8000`. Open `http://127.0.0.1:8000/docs` for int
 2. Create a clinic using `POST /api/v1/tenants/` with the Super Admin bearer token.
 3. Create that clinic's records admin using `POST /api/v1/users/create_record_admin?tenant_id=<tenant-uuid>`, sending email and password in a JSON body.
 4. Sign in as the records admin. Invite clinician and auditor users with `POST /api/v1/users/`.
-5. Use the clinician or records admin account to add synthetic patients and encounters, or load the Synthea fixture data (see below).
+5. Use the clinician or records admin account to add synthetic patients and encounters. The live demo uses a small hand-written synthetic dataset; the Synthea loader is for local use (see below).
 
 Clinic creation body:
 
@@ -255,8 +255,8 @@ All routes are under `/api/v1`. Protected routes require `Authorization: Bearer 
 | `POST` | `/encounters/{encounter_id}/notes/{note_id}/extract` | Records Admin or Clinician; extract and persist structured data |
 | `GET` | `/encounters/{encounter_id}/structured-data` | Records Admin, Clinician, Auditor; retrieve structured notes for encounter |
 | `GET` | `/audit-logs/?limit=50&offset=0` | Records Admin or Auditor; tenant audit log. Super Admin can view global history. |
-| `GET` | `/analytics/diagnosis-frequency` | Records Admin, Clinician, Auditor; tenant diagnosis counts |
-| `GET` | `/analytics/encounter-volume` | Records Admin, Clinician, Auditor; tenant daily encounter counts |
+| `GET` | `/analytics/diagnosis-frequency` | Records Admin, Clinician, Auditor; tenant diagnosis counts. Super Admin sees aggregate counts across tenants. |
+| `GET` | `/analytics/encounter-volume` | Records Admin, Clinician, Auditor; tenant daily encounter counts. Super Admin sees aggregate counts across tenants. |
 
 Patient list pagination accepts `limit` from 1 to 100 and `offset` of 0 or more. User list uses the same bounds. Audit pagination accepts `limit` from 1 to 200 and `offset` of 0 or more. The patient encounter list currently returns the full list for that patient.
 
@@ -298,7 +298,9 @@ Encounter volume returns one row per date with encounters; dates with zero encou
 
 Diagnosis codes are SNOMED CT identifiers. Analytics count extracted structured diagnosis data and encounters within the requested time range.
 
-## Synthea CSV demo data
+## Local Synthea CSV import
+
+This loader is for local development and experimentation only; it does not populate the live demo. The live demo uses a small hand-written synthetic set loaded through the API.
 
 Five sample CSV files are in `data/`: `patients.csv`, `encounters.csv`, `conditions.csv`, `medications.csv`, and `observations.csv`. These are synthetic records with linked source IDs. The loader reads only the required columns, creates tenant-owned patients and encounters, and creates one generated summary note per encounter from linked condition, medication, and observation rows. It runs the extractor on that generated text and writes audit events in the same transaction.
 
@@ -345,6 +347,19 @@ Diagnosis and medication phrases must be present in `src/extraction/vocab.py`. R
 
 The separate React/Vite application in `frontend/` opens on a public project landing page describing the motivation, architecture, tools, design choices, constraints, and improvement roadmap. The sign-in flow leads into the browser workspace for patients, encounters, notes, extraction, analytics, and audit history. It also exposes administrative workflows: Super Admin can create clinics and assign a Records Admin to each; Records Admin can invite clinicians and auditors and review the clinic staff list. Navigation and write controls follow the signed-in user's role, and tenant assignment remains enforced by the API. Use synthetic data only.
 
+### Public demo accounts
+
+These throwaway accounts are intended only for the synthetic-data demo. All four share the password `123456789`.
+
+| Account | Role | Clinic |
+|---|---|---|
+| `clinician@northside-demo.com` | Clinician | Northside Demo Clinic |
+| `clinician@lakeview-demo.com` | Clinician | Lakeview Demo Clinic |
+| `auditor@northside-demo.com` | Auditor | Northside Demo Clinic |
+| `records@northside-demo.com` | Records admin | Northside Demo Clinic |
+
+Try both clinician accounts to compare tenant isolation: Northside and Lakeview clinicians see only their own clinic's patients. These public demo credentials are not production accounts; rotate or disable them if they are no longer intended to be public.
+
 Run the backend first, with PostgreSQL and Redis available and migrations applied:
 
 ```bash
@@ -388,6 +403,6 @@ The commands below describe how to deploy the application to an environment you 
 3. Run `alembic upgrade head` against the production database before the new application version starts.
 4. Start the API with `uvicorn src.main:app --host 0.0.0.0 --port $PORT` (adapt the port variable syntax to the deployment platform).
 5. Verify `/`, `/docs`, login, tenant setup, tenant isolation, note extraction, analytics, audit access, and Redis-backed logout.
-6. If adding Synthea content, use only synthetic records and the documented seed command.
+6. If importing Synthea records locally, use only synthetic data and the documented local seed command. The live demo is populated separately with the hand-written synthetic set.
 
 Keep schema migrations as a separate, controlled release step where the platform supports it. Do not use `--reload` in production.

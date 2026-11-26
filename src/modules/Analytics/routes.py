@@ -12,7 +12,7 @@ from src.modules.Analytics.services import AnalyticsService
 
 analytics_router = APIRouter()
 analytics_service = AnalyticsService()
-analytics_reader = RoleChecker(["records_admin", "clinician", "auditor"])
+analytics_reader = RoleChecker(["super_admin", "records_admin", "clinician", "auditor"])
 
 
 @analytics_router.get("/diagnosis-frequency", response_model=list[DiagnosisFrequencyItem], dependencies=[Depends(analytics_reader)])
